@@ -62,3 +62,14 @@ type QuotaRequest struct {
 	ProcessedAt    time.Time          `bson:"processedAt,omitempty"`
 	ProcessedBy    primitive.ObjectID `bson:"processedBy,omitempty"`
 }
+
+type Notification struct {
+	ID        primitive.ObjectID `bson:"_id,omitempty" json:"-"`
+	UserID    string             `bson:"userId" json:"userId"`
+	Type      string             `bson:"type" json:"type"`
+	Title     string             `bson:"title" json:"title"`
+	Message   string             `bson:"message" json:"message"`
+	CreatedAt time.Time          `bson:"createdAt" json:"createdAt"`
+	Reason    string             `bson:"reason,omitempty" json:"-"`
+	ExpiresAt time.Time          `bson:"expiresAt,omitempty" json:"-"`
+}

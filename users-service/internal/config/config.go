@@ -18,12 +18,13 @@ type Config struct {
 	JWTSecret string
 	JWTTTL    time.Duration
 
-	SMTPHost  string
-	SMTPPort  string
-	SMTPUser  string
-	SMTPPass  string
-	MailFrom  string
-	ClientURL string
+	SMTPHost    string
+	SMTPPort    string
+	SMTPUser    string
+	SMTPPass    string
+	MailFrom    string
+	MailTimeout time.Duration
+	ClientURL   string
 
 	DefaultQuotaBytes int64
 	MaxQuotaBytes     int64
@@ -44,6 +45,22 @@ type Config struct {
 	AuthRateLimitPerMin int
 	RateLimitWindow     time.Duration
 	TrustProxy          bool
+
+	TLSCertFile string
+	TLSKeyFile  string
+	TLSCAFile   string
+
+	NotificationsURL string
+	ServiceToken     string
+	OutboxRetention  time.Duration
+
+	OutboundTimeout         time.Duration
+	OutboundDialTimeout     time.Duration
+	OutboundMaxIdleConns    int
+	OutboundIdleConnTimeout time.Duration
+
+	BreakerFailures int
+	BreakerCooldown time.Duration
 
 	SeedDemoUsers bool
 	DemoPassword  string
@@ -124,12 +141,13 @@ func Load() (*Config, error) {
 		JWTSecret: os.Getenv("JWT_SECRET"),
 		JWTTTL:    l.duration("JWT_TTL", 30*time.Minute),
 
-		SMTPHost:  l.str("SMTP_HOST", "localhost"),
-		SMTPPort:  l.str("SMTP_PORT", "1025"),
-		SMTPUser:  os.Getenv("SMTP_USER"),
-		SMTPPass:  os.Getenv("SMTP_PASS"),
-		MailFrom:  l.str("MAIL_FROM", "noreply@drive.local"),
-		ClientURL: strings.TrimRight(l.str("CLIENT_URL", "https://localhost:3443"), "/"),
+		SMTPHost:    l.str("SMTP_HOST", "localhost"),
+		SMTPPort:    l.str("SMTP_PORT", "1025"),
+		SMTPUser:    os.Getenv("SMTP_USER"),
+		SMTPPass:    os.Getenv("SMTP_PASS"),
+		MailFrom:    l.str("MAIL_FROM", "noreply@drive.local"),
+		MailTimeout: l.duration("MAIL_TIMEOUT", 10*time.Second),
+		ClientURL:   strings.TrimRight(l.str("CLIENT_URL", "https://localhost:3443"), "/"),
 
 		DefaultQuotaBytes: l.integer64("DEFAULT_QUOTA_BYTES", 1<<30),
 		MaxQuotaBytes:     l.integer64("MAX_QUOTA_BYTES", 100<<30),
@@ -151,6 +169,22 @@ func Load() (*Config, error) {
 		RateLimitWindow:     l.duration("RATE_LIMIT_WINDOW", time.Minute),
 		TrustProxy:          l.boolean("TRUST_PROXY", false),
 
+		TLSCertFile: os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:  os.Getenv("TLS_KEY_FILE"),
+		TLSCAFile:   os.Getenv("TLS_CA_FILE"),
+
+		NotificationsURL: os.Getenv("NOTIFICATIONS_URL"),
+		ServiceToken:     os.Getenv("SERVICE_TOKEN"),
+		OutboxRetention:  l.duration("OUTBOX_RETENTION", 168*time.Hour),
+
+		OutboundTimeout:         l.duration("OUTBOUND_TIMEOUT", 3*time.Second),
+		OutboundDialTimeout:     l.duration("OUTBOUND_DIAL_TIMEOUT", 2*time.Second),
+		OutboundMaxIdleConns:    l.integer("OUTBOUND_MAX_IDLE_CONNS", 20),
+		OutboundIdleConnTimeout: l.duration("OUTBOUND_IDLE_CONN_TIMEOUT", 90*time.Second),
+
+		BreakerFailures: l.integer("BREAKER_FAILURES", 5),
+		BreakerCooldown: l.duration("BREAKER_COOLDOWN", 30*time.Second),
+
 		SeedDemoUsers: l.boolean("SEED_DEMO_USERS", false),
 		DemoPassword:  l.str("DEMO_PASSWORD", "Demo!Lozinka2026"),
 
@@ -160,6 +194,13 @@ func Load() (*Config, error) {
 
 	if len(c.JWTSecret) < 32 {
 		l.errs = append(l.errs, "JWT_SECRET mora imati najmanje 32 karaktera")
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		l.errs = append(l.errs, "TLS_CERT_FILE i TLS_KEY_FILE moraju biti zadati zajedno")
+	}
+	if c.NotificationsURL != "" &&
+		!strings.HasPrefix(c.NotificationsURL, "http://") && !strings.HasPrefix(c.NotificationsURL, "https://") {
+		l.errs = append(l.errs, "NOTIFICATIONS_URL mora poceti sa http:// ili https://")
 	}
 	if len(l.errs) > 0 {
 		return nil, errors.New(strings.Join(l.errs, "; "))
