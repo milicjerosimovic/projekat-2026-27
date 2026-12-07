@@ -28,6 +28,7 @@ type Store struct {
 	tokens    *mongo.Collection
 	revoked   *mongo.Collection
 	quotaReqs *mongo.Collection
+	outbox    *mongo.Collection
 }
 
 func New(ctx context.Context, uri, dbName string, logger *slog.Logger) (*Store, error) {
@@ -62,6 +63,7 @@ func New(ctx context.Context, uri, dbName string, logger *slog.Logger) (*Store, 
 		tokens:    db.Collection("tokens"),
 		revoked:   db.Collection("revoked_tokens"),
 		quotaReqs: db.Collection("quota_requests"),
+		outbox:    db.Collection("notification_outbox"),
 	}
 	if err := s.ensureIndexes(ctx); err != nil {
 		return nil, err
@@ -95,6 +97,12 @@ func (s *Store) ensureIndexes(ctx context.Context) error {
 			Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"status": model.QuotaPending}),
 		},
 		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}}},
+	}); err != nil {
+		return err
+	}
+	if _, err := s.outbox.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "expiresAt", Value: 1}},
+		Options: options.Index().SetExpireAfterSeconds(0),
 	}); err != nil {
 		return err
 	}
@@ -348,4 +356,9 @@ func (s *Store) ResolveQuotaRequest(ctx context.Context, id primitive.ObjectID, 
 		}
 	}
 	return &q, nil
+}
+
+func (s *Store) SaveOutbox(ctx context.Context, n *model.Notification) error {
+	_, err := s.outbox.InsertOne(ctx, n)
+	return err
 }
