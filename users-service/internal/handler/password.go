@@ -80,6 +80,7 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 		"Zdravo "+user.FirstName+",\n\nVasa lozinka je upravo promenjena. "+
 			"Ako to niste vi, odmah zatrazite reset lozinke.\n")
 	h.log.Info("lozinka promenjena", "userId", user.ID.Hex())
+	h.notifyUser(user.ID.Hex(), "password_changed", "Lozinka je promenjena", "Vasa lozinka je upravo promenjena.")
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Lozinka je promenjena. Prijavite se ponovo."})
 }
 
@@ -186,5 +187,6 @@ func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
 		"Zdravo "+user.FirstName+",\n\nVasa lozinka je resetovana. "+
 			"Ako to niste vi, odmah kontaktirajte administratora.\n")
 	h.log.Info("lozinka resetovana", "userId", user.ID.Hex())
+	h.notifyUser(user.ID.Hex(), "password_changed", "Lozinka je resetovana", "Vasa lozinka je resetovana preko imejla.")
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Lozinka je promenjena. Mozete da se prijavite."})
 }
