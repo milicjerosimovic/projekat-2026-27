@@ -146,5 +146,10 @@ func (h *Handler) resolveQuotaRequest(w http.ResponseWriter, r *http.Request, ap
 		action = "quota_approve"
 	}
 	h.log.Info("administratorska aktivnost", "adminId", admin.ID.Hex(), "action", action, "requestId", id.Hex())
+	title := "Zahtev za kvotu je odbijen"
+	if approve {
+		title = "Zahtev za kvotu je odobren"
+	}
+	h.notifyUser(q.UserID.Hex(), "quota_decision", title, "Administrator je obradio vas zahtev za povecanje kvote.")
 	writeJSON(w, http.StatusOK, toQuotaDTO(q))
 }

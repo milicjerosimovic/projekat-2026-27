@@ -13,6 +13,7 @@ import (
 	"users-service/internal/config"
 	"users-service/internal/mail"
 	"users-service/internal/model"
+	"users-service/internal/notify"
 	"users-service/internal/security"
 	"users-service/internal/store"
 )
@@ -22,18 +23,20 @@ type Handler struct {
 	store       *store.Store
 	jwt         *security.JWT
 	mailer      mail.Mailer
+	notifier    *notify.Client
 	log         *slog.Logger
 	limiter     *rateLimiter
 	authLimiter *rateLimiter
 }
 
-func New(cfg *config.Config, st *store.Store, jwt *security.JWT, mailer mail.Mailer, logger *slog.Logger) *Handler {
+func New(cfg *config.Config, st *store.Store, jwt *security.JWT, mailer mail.Mailer, notifier *notify.Client, logger *slog.Logger) *Handler {
 	trustProxyHeaders = cfg.TrustProxy
 	return &Handler{
 		cfg:         cfg,
 		store:       st,
 		jwt:         jwt,
 		mailer:      mailer,
+		notifier:    notifier,
 		log:         logger,
 		limiter:     newRateLimiter(cfg.RateLimitPerMin, cfg.RateLimitWindow),
 		authLimiter: newRateLimiter(cfg.AuthRateLimitPerMin, cfg.RateLimitWindow),
@@ -79,7 +82,14 @@ func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "baza nije dostupna")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	status := map[string]string{
+		"status":               "ok",
+		"notificationsCircuit": h.notifier.CircuitState(),
+	}
+	if m, ok := h.mailer.(interface{ CircuitState() string }); ok {
+		status["mailCircuit"] = m.CircuitState()
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (h *Handler) newLinkToken(ctx context.Context, userID primitive.ObjectID, typ string, ttl time.Duration) (string, error) {
@@ -111,4 +121,8 @@ func (h *Handler) sendAsync(to, subject, body string) {
 			h.log.Error("slanje imejla nije uspelo", "error", err.Error())
 		}
 	}()
+}
+
+func (h *Handler) notifyUser(userID, typ, title, message string) {
+	h.notifier.Send(model.Notification{UserID: userID, Type: typ, Title: title, Message: message})
 }

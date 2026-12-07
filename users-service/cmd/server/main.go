@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"users-service/internal/handler"
 	"users-service/internal/mail"
 	"users-service/internal/model"
+	"users-service/internal/notify"
+	"users-service/internal/resilience"
 	"users-service/internal/security"
 	"users-service/internal/store"
 	"users-service/internal/validate"
@@ -42,6 +45,11 @@ func main() {
 		"rateLimitPerMin", cfg.RateLimitPerMin,
 		"authRateLimitPerMin", cfg.AuthRateLimitPerMin,
 		"trustProxy", cfg.TrustProxy,
+		"tls", cfg.TLSCertFile != "",
+		"notificationsEnabled", cfg.NotificationsURL != "",
+		"outboundTimeout", cfg.OutboundTimeout.String(),
+		"breakerFailures", cfg.BreakerFailures,
+		"breakerCooldown", cfg.BreakerCooldown.String(),
 		"seedDemoUsers", cfg.SeedDemoUsers)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -63,8 +71,39 @@ func main() {
 		seedDemoUsers(ctx, cfg, st, logger)
 	}
 
-	h := handler.New(cfg, st, security.NewJWT(cfg.JWTSecret, cfg.JWTTTL),
-		mail.NewSMTP(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.MailFrom), logger)
+	onBreakerChange := func(name string, from, to resilience.State) {
+		logger.Warn("promena stanja circuit breaker-a", "dependency", name, "from", from.String(), "to", to.String())
+	}
+
+	smtpMailer := mail.NewSMTP(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.MailFrom, cfg.MailTimeout)
+	mailer := mail.NewResilient(smtpMailer,
+		resilience.NewBreaker("smtp", cfg.BreakerFailures, cfg.BreakerCooldown, onBreakerChange))
+
+	httpClient, err := resilience.NewHTTPClient(resilience.HTTPConfig{
+		DialTimeout:     cfg.OutboundDialTimeout,
+		MaxIdleConns:    cfg.OutboundMaxIdleConns,
+		IdleConnTimeout: cfg.OutboundIdleConnTimeout,
+		RequestTimeout:  cfg.OutboundTimeout,
+		CAFile:          cfg.TLSCAFile,
+	})
+	if err != nil {
+		logger.Error("podesavanje HTTP klijenta nije uspelo", "error", err.Error())
+		os.Exit(1)
+	}
+	notifier := notify.New(
+		notify.Config{
+			URL:       cfg.NotificationsURL,
+			Token:     cfg.ServiceToken,
+			Timeout:   cfg.OutboundTimeout,
+			Retention: cfg.OutboxRetention,
+		},
+		httpClient,
+		resilience.NewBreaker("notifications", cfg.BreakerFailures, cfg.BreakerCooldown, onBreakerChange),
+		st,
+		logger,
+	)
+
+	h := handler.New(cfg, st, security.NewJWT(cfg.JWTSecret, cfg.JWTTTL), mailer, notifier, logger)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -73,12 +112,20 @@ func main() {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 
 	go func() {
-		logger.Info("users servis pokrenut", "port", cfg.Port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("server se zaustavio", "error", err.Error())
+		useTLS := cfg.TLSCertFile != ""
+		logger.Info("users servis pokrenut", "port", cfg.Port, "tls", useTLS)
+		var serveErr error
+		if useTLS {
+			serveErr = srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			serveErr = srv.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			logger.Error("server se zaustavio", "error", serveErr.Error())
 			stop()
 		}
 	}()

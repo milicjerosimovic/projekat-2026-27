@@ -99,6 +99,7 @@ func (h *Handler) magicLogin(w http.ResponseWriter, r *http.Request) {
 
 	expired := time.Now().UTC().After(user.PasswordChangedAt.Add(h.cfg.PasswordMaxAge))
 	h.log.Info("uspesna prijava magicnim linkom", "userId", user.ID.Hex(), "ip", clientIP(r))
+	h.notifyUser(user.ID.Hex(), "magic_login", "Prijava magicnim linkom", "Prijavljeni ste preko magicnog linka.")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":           token,
 		"expiresAt":       exp,
