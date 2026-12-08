@@ -1,4 +1,5 @@
 
+
 const API_URL = "/api/files";
 
 let currentFolderId = null;
@@ -32,6 +33,7 @@ async function request(path, options = {}) {
 
     return response;
 }
+
 async function getContents(parentId) {
     const params = new URLSearchParams({
         ownerId: getOwnerId()
@@ -216,6 +218,15 @@ async function loadContents() {
                 ),
                 createButton("Nova verzija", () =>
                     uploadVersion(file.id)
+                ),
+                createButton("Preuzmi", () =>
+                    downloadFile(file.id, file.name)
+                ),
+                createButton("Pregledaj", () =>
+                    previewFile(file.id)
+                ),
+                createButton("Detalji", () =>
+                    showFileMetadata(file.id)
                 )
             );
 
@@ -365,5 +376,91 @@ function uploadVersion(id) {
     input.click();
 }
 
-openRoot();
+// Preuzimanje datoteke
+async function downloadFile(id, name) {
+    try {
+        const response = await request(`/files/${id}/download`);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
 
+        const link = document.createElement("a");
+
+        link.href = url;
+        link.download = name;
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+        showStatus("Preuzimanje datoteke je pokrenuto.");
+
+    } catch (error) {
+        showStatus(error.message);
+    }
+}
+
+// Pregled sadržaja datoteke
+async function previewFile(id) {
+    const previewWindow = window.open("", "_blank");
+
+    if (!previewWindow) {
+        showStatus("Dozvolite otvaranje novog prozora.");
+        return;
+    }
+
+    previewWindow.opener = null;
+
+    try {
+        const response = await request(`/files/${id}/preview`);
+        const blob = await response.blob();
+
+        const allowedTypes = [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "text/plain"
+        ];
+
+        const contentType = blob.type.split(";")[0].trim();
+
+        if (!allowedTypes.includes(contentType)) {
+            throw new Error("Format nije podržan za pregled.");
+        }
+
+        const url = URL.createObjectURL(blob);
+
+        previewWindow.location.href = url;
+
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+        showStatus("Pregled datoteke je otvoren.");
+
+    } catch (error) {
+        previewWindow.close();
+        showStatus(error.message);
+    }
+}
+
+// Pregled metapodataka datoteke
+async function showFileMetadata(id) {
+    try {
+        const response = await request(`/files/${id}/metadata`);
+        const file = await response.json();
+
+        alert(
+            `Naziv: ${file.name}\n` +
+            `Veličina: ${file.size} B\n` +
+            `Tip: ${file.type}\n` +
+            `Kreirano: ${file.createdAt}\n` +
+            `Poslednja izmena: ${file.updatedAt}`
+        );
+
+    } catch (error) {
+        showStatus(error.message);
+    }
+}
+
+openRoot();
