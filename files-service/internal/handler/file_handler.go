@@ -335,3 +335,99 @@ func (h *Handler) CheckFileAccess(
 
 	return file, true
 }
+func (h *Handler) DownloadFile(w http.ResponseWriter, r *http.Request) {
+	h.serveFileContent(w, r, false)
+}
+
+func (h *Handler) PreviewFile(w http.ResponseWriter, r *http.Request) {
+	h.serveFileContent(w, r, true)
+}
+
+func (h *Handler) serveFileContent(
+	w http.ResponseWriter,
+	r *http.Request,
+	preview bool,
+) {
+	fileID, err := primitive.ObjectIDFromHex(r.PathValue("id"))
+
+	if err != nil {
+		http.Error(w, "Invalid file ID", http.StatusBadRequest)
+		return
+	}
+
+	file, ok := h.CheckFileAccess(w, r, fileID)
+
+	if !ok {
+		return
+	}
+
+	content, err := os.Open(file.ContentRef)
+
+	if err != nil {
+		http.Error(w, "File content unavailable",
+			http.StatusInternalServerError)
+		return
+	}
+
+	defer content.Close()
+
+	info, err := content.Stat()
+
+	if err != nil {
+		http.Error(w, "Storage error",
+			http.StatusInternalServerError)
+		return
+	}
+
+	disposition := "attachment"
+	contentType := "application/octet-stream"
+
+	if preview {
+		switch file.Type {
+		case "image/png", "image/jpeg", "image/gif",
+			"image/webp", "text/plain":
+			disposition = "inline"
+			contentType = file.Type
+		default:
+			http.Error(w, "Preview not supported",
+				http.StatusUnsupportedMediaType)
+			return
+		}
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", disposition)
+
+	http.ServeContent(w, r, file.Name, info.ModTime(), content)
+}
+func (h *Handler) GetFileMetadata(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	fileID, err := primitive.ObjectIDFromHex(r.PathValue("id"))
+
+	if err != nil {
+		http.Error(w, "Invalid file ID", http.StatusBadRequest)
+		return
+	}
+
+	file, ok := h.CheckFileAccess(w, r, fileID)
+
+	if !ok {
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"id":        file.ID,
+		"name":      file.Name,
+		"size":      file.Size,
+		"type":      file.Type,
+		"ownerId":   file.OwnerID,
+		"parentId":  file.ParentID,
+		"createdAt": file.CreatedAt,
+		"updatedAt": file.UpdatedAt,
+	})
+}
