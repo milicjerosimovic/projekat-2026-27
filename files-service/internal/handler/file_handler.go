@@ -294,3 +294,44 @@ func (h *Handler) UploadFileVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(updatedFile)
 }
+func (h *Handler) CheckFileAccess(
+	w http.ResponseWriter,
+	r *http.Request,
+	fileID primitive.ObjectID,
+) (*model.File, bool) {
+
+	user, err := h.GetUserInfo(
+		r.Context(),
+		r.Header.Get("Authorization"),
+	)
+
+	if err != nil {
+		http.Error(w, "User verification failed",
+			http.StatusUnauthorized)
+		return nil, false
+	}
+
+	ownerID, err := primitive.ObjectIDFromHex(user.ID)
+
+	if err != nil {
+		http.Error(w, "Invalid user ID",
+			http.StatusUnauthorized)
+		return nil, false
+	}
+
+	file, err := h.Files.GetFileByID(fileID, ownerID)
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		http.Error(w, "File not found or access denied",
+			http.StatusNotFound)
+		return nil, false
+	}
+
+	if err != nil {
+		http.Error(w, "Failed to retrieve file",
+			http.StatusInternalServerError)
+		return nil, false
+	}
+
+	return file, true
+}
