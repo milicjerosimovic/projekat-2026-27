@@ -27,6 +27,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /files/{id}/versions", h.UploadFileVersion)
 	mux.HandleFunc("PATCH /files/{id}", h.RenameFile)
 
+	mux.HandleFunc("GET /files/{id}/download", h.DownloadFile)
+	mux.HandleFunc("GET /files/{id}/preview", h.PreviewFile)
+	mux.HandleFunc("GET /files/{id}/metadata", h.GetFileMetadata)
+
 	return mux
 }
 
