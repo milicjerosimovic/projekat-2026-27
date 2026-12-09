@@ -1,4 +1,10 @@
 const API_URL = "/api";
+// Putanje su fiksne (ne uzimaju se iz podataka), pa nema podmetnutih linkova.
+const LINKS = {
+  SHARE:       { href: "/files-ui/", text: "Otvori deljene fajlove" },
+  NEW_FILE:    { href: "/files-ui/", text: "Otvori fajlove" },
+  NEW_VERSION: { href: "/files-ui/", text: "Otvori fajlove" },
+};
 const USER_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const userInput = document.getElementById("userId");
@@ -47,7 +53,16 @@ async function loadNotifications() {
       const time = document.createElement("small");
       time.textContent = new Date(n.createdAt).toLocaleString("sr-RS");
 
-      li.append(type, message, time);
+      const target = LINKS[n.type];
+      if (target) {
+        const link = document.createElement("a");
+        link.href = target.href;
+        link.textContent = target.text + " →";
+        link.className = "open-link";
+        li.append(type, message, time, link);
+      } else {
+        li.append(type, message, time);
+      }
       listEl.appendChild(li);
     }
   } catch (err) {
