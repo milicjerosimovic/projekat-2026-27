@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -48,6 +50,141 @@ func proxyTo(target string) http.Handler {
 		log.Fatal(err)
 	}
 	return httputil.NewSingleHostReverseProxy(u)
+}
+
+// ---------- Otpornost na otkaze (2.6) ----------
+
+// Circuit breaker: posle `threshold` uzastopnih grešaka prestaje da zove servis
+// na `openFor`, pa pusti jedan probni zahtev.
+type breaker struct {
+	mu        sync.Mutex
+	state     string // "closed", "open", "half-open"
+	failures  int
+	openedAt  time.Time
+	trial     bool
+	threshold int
+	openFor   time.Duration
+	name      string
+}
+
+func newBreaker(name string, threshold int, openFor time.Duration) *breaker {
+	return &breaker{state: "closed", threshold: threshold, openFor: openFor, name: name}
+}
+
+func (b *breaker) allow() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch b.state {
+	case "open":
+		if time.Since(b.openedAt) >= b.openFor {
+			b.state = "half-open"
+			b.trial = true
+			log.Println("Circuit breaker poluotvoren (probni zahtev):", b.name)
+			return true
+		}
+		return false
+	case "half-open":
+		if b.trial {
+			return false
+		}
+		b.trial = true
+		return true
+	}
+	return true
+}
+
+func (b *breaker) success() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state != "closed" {
+		log.Println("Circuit breaker zatvoren (servis radi):", b.name)
+	}
+	b.state = "closed"
+	b.failures = 0
+	b.trial = false
+}
+
+func (b *breaker) failure() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.trial = false
+	b.failures++
+	if b.state == "half-open" || b.failures >= b.threshold {
+		b.state = "open"
+		b.openedAt = time.Now()
+		log.Println("Circuit breaker otvoren:", b.name)
+	}
+}
+
+// Klijent je sam prekinuo zahtev, to nije greška servisa.
+func (b *breaker) release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.trial = false
+}
+
+// Fallback: jasan odgovor kad servis nije dostupan.
+func fallback(w http.ResponseWriter, name string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", "15")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	json.NewEncoder(w).Encode(map[string]string{
+		"error": "servis " + name + " trenutno nije dostupan, pokušajte kasnije",
+	})
+}
+
+// Proxy ka servisu sa podešenim HTTP klijentom, timeout-om, fallback-om i circuit breaker-om.
+func newUpstream(name, target string, timeout time.Duration, br *breaker) http.Handler {
+	u, err := url.Parse(target)
+	if err != nil {
+		log.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(u)
+
+	// 2.6.1: konfiguracija HTTP klijenta
+	proxy.Transport = &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   20,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: timeout,
+	}
+
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
+			br.failure()
+		} else {
+			br.success()
+		}
+		return nil
+	}
+
+	// 2.6.3: fallback kad servis ne odgovori
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		if errors.Is(err, context.Canceled) {
+			br.release()
+			return
+		}
+		br.failure()
+		log.Println("Servis nije odgovorio:", name)
+		fallback(w, name)
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 2.6.4: circuit breaker
+		if !br.allow() {
+			log.Println("Circuit breaker otvoren, zahtev odbijen:", name)
+			fallback(w, name)
+			return
+		}
+		// 2.6.2: timeout na nivou zahteva
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		proxy.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func withCORS(next http.Handler, origin string) http.Handler {
@@ -222,18 +359,23 @@ func main() {
 	filesURL := mustEnv("FILES_URL")
 	rateMax := mustEnvInt("RATE_LIMIT_MAX")
 	rateWindow := time.Duration(mustEnvInt("RATE_LIMIT_WINDOW_SECONDS")) * time.Second
+	timeout := time.Duration(mustEnvInt("UPSTREAM_TIMEOUT_SECONDS")) * time.Second
+	filesTimeout := time.Duration(mustEnvInt("FILES_TIMEOUT_SECONDS")) * time.Second
+	cbThreshold := mustEnvInt("CB_FAILURE_THRESHOLD")
+	cbOpenFor := time.Duration(mustEnvInt("CB_OPEN_SECONDS")) * time.Second
 
 	jwtSecret := []byte(mustEnv("JWT_SECRET"))
 	if len(jwtSecret) < 32 {
 		log.Fatal("JWT_SECRET je prekratak (najmanje 32 znaka)")
 	}
 
-	notifications := withAuth(http.StripPrefix("/api", proxyTo(notificationsURL)), jwtSecret)
-	// Users sam proverava token tamo gde treba (registracija i prijava su javne).
-	users := proxyTo(usersURL)
+	notifications := withAuth(http.StripPrefix("/api",
+		newUpstream("notifications", notificationsURL, timeout, newBreaker("notifications", cbThreshold, cbOpenFor))), jwtSecret)
 
-	// Files rute ne znaju za prefiks /api/files, pa ga skidamo.
-	files := withAuth(withOwner(http.StripPrefix("/api/files", proxyTo(filesURL))), jwtSecret)
+	users := newUpstream("users", usersURL, timeout, newBreaker("users", cbThreshold, cbOpenFor))
+
+	files := withAuth(withOwner(http.StripPrefix("/api/files",
+		newUpstream("files", filesURL, filesTimeout, newBreaker("files", cbThreshold, cbOpenFor)))), jwtSecret)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
