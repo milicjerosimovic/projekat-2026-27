@@ -1,12 +1,10 @@
-
-
 const API_URL = "/api/files";
 
 let currentFolderId = null;
 let folderHistory = [];
 
 function getOwnerId() {
-    return document.getElementById("ownerId").value.trim() || localStorage.getItem("jwtUserId") || "";
+    return localStorage.getItem("jwtUserId") || "";
 }
 
 function showStatus(message) {
@@ -14,7 +12,7 @@ function showStatus(message) {
 }
 
 async function request(path, options = {}) {
-    const token = document.getElementById("token").value.trim() || localStorage.getItem("jwt") || "";
+    const token = localStorage.getItem("jwt") || "";
 
     const headers = new Headers(options.headers || {});
 
@@ -464,3 +462,4 @@ async function showFileMetadata(id) {
 }
 
 openRoot();
+
